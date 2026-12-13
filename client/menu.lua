@@ -1,4 +1,8 @@
 local lang = pr_lib.locale()
+local ui = pr_lib
+local host
+local opening = false
+local contextId = 'forge-backpack:admin'
 
 BackpackProfiles = BackpackProfiles or {}
 ItemModels = ItemModels or {}
@@ -21,7 +25,17 @@ local saveCurrentProfile
 local adminParentMenu = nil
 local adminParentResource = nil
 
+local function requestAdmin(operation, ...)
+    if host and host.active() then
+        local session = host.session()
+        if not session then return false, 'no_permission' end
+        return pr_lib.callback.await('forge-backpack:server:bossAdmin', 5000, session, operation, ...)
+    end
+    return pr_lib.callback.await('forge-backpack:server:' .. operation, 5000, ...)
+end
+
 local function notify(description, notifyType)
+    if host and host.notify(description, notifyType or 'info') then return end
     pr_lib.notifications.Notify({
         description = description,
         type = notifyType or "info"
@@ -29,14 +43,14 @@ local function notify(description, notifyType)
 end
 
 local function showContext(id, title, menu, options, menuResource)
-    pr_lib.menus.RegisterContext({
+    ui.registerContext({
         id = id,
         title = title,
         menu = menu,
         menuResource = menuResource,
         options = options
     })
-    pr_lib.menus.ShowContext(id)
+    ui.showContext(id)
 end
 
 local function parseNumber(value, fallback)
@@ -145,7 +159,7 @@ local function openItemModelPicker(title, parentMenu, onSelect)
 end
 
 local function openCreateProfileDialog(modelName, template)
-    local input = pr_lib.menus.InputDialog(lang("admin.new_backpack_title"), {
+    local input = ui.inputDialog(lang("admin.new_backpack_title"), {
         { type = "input", label = lang("input.profile_id"), required = true },
         { type = "input", label = lang("input.label"), default = template.label, required = true },
         { type = "number", label = lang("input.price"), default = template.price },
@@ -189,11 +203,7 @@ end
 
 local function startCreateProfile()
     openItemModelPicker(lang("admin.pick_model_title"), MENU_LIST, function(modelName)
-        local template = pr_lib.callback.await(
-            "forge-backpack:server:createProfileTemplate",
-            5000,
-            modelName
-        )
+        local template = requestAdmin("createProfileTemplate", modelName)
 
         if not template then
             notify(lang("notify.no_permission_create"), "error")
@@ -217,13 +227,7 @@ saveCurrentProfile = function(previousId)
         notify(lang("notify.saving"), "info")
     end
 
-    local ok, err = pr_lib.callback.await(
-        "forge-backpack:server:saveProfile",
-        5000,
-        editingProfileId,
-        editingProfile,
-        previousId
-    )
+    local ok, err = requestAdmin("saveProfile", editingProfileId, editingProfile, previousId)
 
     if not ok then
         notify(lang("notify.save_failed", { error = translateError(err) }), "error")
@@ -246,12 +250,7 @@ end
 local function saveCurrentItemModel()
     notify(lang("notify.saving"), "info")
 
-    local ok, err = pr_lib.callback.await(
-        "forge-backpack:server:saveItemModel",
-        5000,
-        editingModelName,
-        editingModel
-    )
+    local ok, err = requestAdmin("saveItemModel", editingModelName, editingModel)
 
     if not ok then
         notify(lang("notify.save_failed", { error = translateError(err) }), "error")
@@ -264,7 +263,7 @@ local function saveCurrentItemModel()
 end
 
 local function editProfileGeneral()
-    local input = pr_lib.menus.InputDialog(lang("input.general_title"), {
+    local input = ui.inputDialog(lang("input.general_title"), {
         { type = "input", label = lang("input.profile_id"), default = editingProfileId, required = true },
         { type = "input", label = lang("input.label"), default = editingProfile.label, required = true },
         { type = "number", label = lang("input.price"), default = editingProfile.price },
@@ -312,7 +311,7 @@ local function changeProfileItemModel()
 end
 
 local function editProfileSecurity()
-    local input = pr_lib.menus.InputDialog(lang("input.security_title"), {
+    local input = ui.inputDialog(lang("input.security_title"), {
         {
             type = "input",
             label = lang("input.fixed_code"),
@@ -349,7 +348,7 @@ local function editProfileSecurity()
 end
 
 local function deleteCurrentProfile()
-    local confirm = pr_lib.menus.AlertDialog({
+    local confirm = ui.alertDialog({
         header = lang("admin.delete_confirm_header"),
         content = lang("admin.delete_confirm_content", { item = editingProfileId }),
         centered = true,
@@ -363,7 +362,7 @@ local function deleteCurrentProfile()
 
     notify(lang("notify.deleting"), "info")
 
-    local ok, err = pr_lib.callback.await("forge-backpack:server:deleteProfile", 5000, editingProfileId)
+    local ok, err = requestAdmin("deleteProfile", editingProfileId)
     if not ok then
         notify(lang("notify.delete_failed", { error = translateError(err) }), "error")
         openEditProfileMenu()
@@ -503,7 +502,7 @@ function openProfileListMenu()
 end
 
 local function editModelGeneral()
-    local input = pr_lib.menus.InputDialog(lang("input.model_general_title"), {
+    local input = ui.inputDialog(lang("input.model_general_title"), {
         { type = "input", label = lang("input.label"), default = editingModel.label or editingModelName, required = true },
         {
             type = "input",
@@ -527,7 +526,7 @@ local function editModelGeneral()
 end
 
 local function deleteCurrentItemModel()
-    local confirm = pr_lib.menus.AlertDialog({
+    local confirm = ui.alertDialog({
         header = lang("admin.delete_model_confirm_header"),
         content = lang("admin.delete_model_confirm_content", { model = editingModelName }),
         centered = true,
@@ -541,11 +540,7 @@ local function deleteCurrentItemModel()
 
     notify(lang("notify.deleting"), "info")
 
-    local ok, err = pr_lib.callback.await(
-        "forge-backpack:server:deleteItemModel",
-        5000,
-        editingModelName
-    )
+    local ok, err = requestAdmin("deleteItemModel", editingModelName)
 
     if not ok then
         notify(lang("notify.delete_failed", { error = translateError(err) }), "error")
@@ -561,13 +556,13 @@ local function deleteCurrentItemModel()
 end
 
 local function createNewItemModel()
-    local template = pr_lib.callback.await("forge-backpack:server:createItemModelTemplate", 5000)
+    local template = requestAdmin("createItemModelTemplate")
     if not template then
         notify(lang("notify.no_permission_create"), "error")
         return
     end
 
-    local input = pr_lib.menus.InputDialog(lang("admin.new_model_title"), {
+    local input = ui.inputDialog(lang("admin.new_model_title"), {
         { type = "input", label = lang("input.new_item_name"), required = true },
         { type = "input", label = lang("input.label"), default = template.label or lang("admin.default_label"), required = true },
         {
@@ -592,19 +587,14 @@ local function createNewItemModel()
 
     notify(lang("notify.creating"), "info")
 
-    local ok, errOrData = pr_lib.callback.await(
-        "forge-backpack:server:createItemModel",
-        5000,
-        modelName,
-        {
-            label = input[2],
-            image = input[3] ~= "" and input[3] or nil,
-            props = template.props,
-            propSettings = template.propSettings,
-            clothing = template.clothing,
-            anim = template.anim,
-        }
-    )
+    local ok, errOrData = requestAdmin("createItemModel", modelName, {
+        label = input[2],
+        image = input[3] ~= "" and input[3] or nil,
+        props = template.props,
+        propSettings = template.propSettings,
+        clothing = template.clothing,
+        anim = template.anim,
+    })
 
     if not ok then
         notify(lang("notify.save_failed", { error = translateError(errOrData) }), "error")
@@ -620,7 +610,7 @@ local function createNewItemModel()
 end
 
 local function editModelProps()
-    local input = pr_lib.menus.InputDialog(lang("input.props_title"), {
+    local input = ui.inputDialog(lang("input.props_title"), {
         { type = "input", label = lang("input.prop_male"), default = editingModel.props.male, required = true },
         { type = "input", label = lang("input.prop_female"), default = editingModel.props.female, required = true }
     })
@@ -641,7 +631,7 @@ end
 local function editModelPropSettings(gender)
     local settings = editingModel.propSettings[gender]
     local genderLabel = gender == "male" and lang("general.male") or lang("general.female")
-    local input = pr_lib.menus.InputDialog(lang("admin.prop_settings_title", { gender = genderLabel }), {
+    local input = ui.inputDialog(lang("admin.prop_settings_title", { gender = genderLabel }), {
         { type = "number", label = lang("input.bone"), default = settings.bone },
         { type = "number", label = lang("input.axis_x"), default = settings.x },
         { type = "number", label = lang("input.axis_y"), default = settings.y },
@@ -674,7 +664,7 @@ end
 local function editModelClothing(gender)
     local clothing = editingModel.clothing[gender]
     local genderLabel = gender == "male" and lang("general.male") or lang("general.female")
-    local input = pr_lib.menus.InputDialog(lang("admin.clothing_title", { gender = genderLabel }), {
+    local input = ui.inputDialog(lang("admin.clothing_title", { gender = genderLabel }), {
         { type = "number", label = lang("input.component"), default = clothing.component },
         { type = "number", label = lang("input.drawable"), default = clothing.drawable },
         { type = "number", label = lang("input.texture"), default = clothing.texture }
@@ -697,7 +687,7 @@ local function editModelClothing(gender)
 end
 
 local function editModelAnimation()
-    local input = pr_lib.menus.InputDialog(lang("input.animation_title"), {
+    local input = ui.inputDialog(lang("input.animation_title"), {
         { type = "input", label = lang("input.anim_dict"), default = editingModel.anim.dict, required = true },
         { type = "input", label = lang("input.anim_clip"), default = editingModel.anim.clip, required = true },
         { type = "number", label = lang("input.anim_flag"), default = editingModel.anim.flag }
@@ -833,7 +823,8 @@ function openItemModelsMenu()
     showContext(MENU_MODELS, lang("admin.models_title"), MENU_MAIN, options)
 end
 
-function openBackpackAdminMenu(parentMenu, parentResource)
+local function openAdmin(parentMenu, parentResource)
+    if opening then return end
     adminParentMenu = parentMenu
     adminParentResource = parentResource
 
@@ -845,18 +836,17 @@ function openBackpackAdminMenu(parentMenu, parentResource)
         adminParentResource = nil
     end
 
-    local isAdmin = pr_lib.callback.await("forge-backpack:server:isAdmin", 5000)
-    if not isAdmin then
+    opening = true
+    local ok, data = pcall(requestAdmin, 'getData')
+    opening = false
+    if not ok or type(data) ~= 'table' then
         notify(lang("notify.no_admin_permission"), "error")
         return
     end
 
-    local data = pr_lib.callback.await("forge-backpack:server:getData", 5000)
-    if type(data) == "table" then
-        BackpackProfiles = data.profiles or {}
-        ItemModels = data.itemModels or ItemModels
-        Backpacks = BackpackProfiles
-    end
+    BackpackProfiles = data.profiles or {}
+    ItemModels = data.itemModels or ItemModels
+    Backpacks = BackpackProfiles
 
     showContext(MENU_MAIN, lang("admin.main_title"), adminParentMenu, {
         {
@@ -877,7 +867,7 @@ function openBackpackAdminMenu(parentMenu, parentResource)
             icon = "rotate",
             onSelect = function()
                 notify(lang("notify.reloading"), "info")
-                local synced = pr_lib.callback.await("forge-backpack:server:reloadBackpacks", 5000)
+                local synced = requestAdmin("reloadBackpacks")
                 if type(synced) ~= "table" then
                     notify(lang("notify.reload_failed"), "error")
                     return
@@ -887,16 +877,22 @@ function openBackpackAdminMenu(parentMenu, parentResource)
                 ItemModels = synced.itemModels or ItemModels
                 Backpacks = BackpackProfiles
                 notify(lang("notify.reload_success"), "success")
-                openBackpackAdminMenu(adminParentMenu, adminParentResource)
+                openAdmin(adminParentMenu, adminParentResource)
             end
         }
     }, adminParentResource)
 end
 
-pr_lib.addCommand(Config.AdminCommand, {
-    help = lang("command.backpackadmin_help")
-}, function()
-    openBackpackAdminMenu(nil)
+function openBackpackAdminMenu(parentMenu, parentResource)
+    if host and host.active() then
+        notify(lang('notify.admin_open_in_boss'), 'info')
+        return
+    end
+    openAdmin(parentMenu, parentResource)
+end
+
+RegisterNetEvent('forge-backpack:client:openAdmin', function()
+    if source == 65535 then openBackpackAdminMenu() end
 end)
 
 exports('OpenAdminMenu', function(parentMenu, parentResource)
@@ -906,3 +902,22 @@ end)
 pr_lib.callback.register("forge-backpack:client:openAdminMenu", function(parentMenu, parentResource)
     openBackpackAdminMenu(parentMenu, parentResource)
 end)
+
+assert(pr_lib.addExports('ForgeBossContext', function(packet, publish)
+    if GetInvokingResource() ~= 'forge-boss' or type(packet) ~= 'table' then return { error = 'no_permission' } end
+    if not host then
+        local create = pr_lib.load('@forge-boss/context_adapter', nil, true)
+        if not create then return { error = 'plugin_unavailable' } end
+        host = create(contextId, openAdmin)
+        ui = host
+    end
+    if packet.op == 'open' then
+        if opening then return { error = 'rate_limited' } end
+        local previous = pr_lib.getOpenContextMenu()
+        if previous then
+            if previous:sub(1, #contextId + 1) ~= contextId .. ':' then return { error = 'plugin_busy' } end
+            pr_lib.hideContext(true)
+        end
+    end
+    return host.handle(packet, publish)
+end))

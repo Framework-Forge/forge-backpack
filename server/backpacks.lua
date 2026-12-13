@@ -2,6 +2,7 @@ local lang = pr_lib.locale()
 
 local resourceName = GetCurrentResourceName()
 local DATA_FILE = 'data/backpacks.json'
+local boss = 'forge-boss'
 
 BackpackProfiles = {}
 ItemModels = {}
@@ -160,15 +161,17 @@ local function migrateLegacyData(decoded)
     }
 end
 
-local function isAdmin(src)
-    if src == 0 then return true end
-    return IsPlayerAceAllowed(src, Config.AdminAce)
-        or (Config.ParentAdminAce and IsPlayerAceAllowed(src, Config.ParentAdminAce))
-        or IsPlayerAceAllowed(src, ("command.%s"):format(Config.AdminCommand))
+forgeBackpackAdminAces = { Config.AdminAce, ('command.%s'):format(Config.AdminCommand) }
+if Config.ParentAdminAce then
+    forgeBackpackAdminAces[#forgeBackpackAdminAces + 1] = Config.ParentAdminAce
 end
 
 function forgeBackpackIsAdmin(src)
-    return isAdmin(src)
+    if src == 0 then return true end
+    for _, ace in ipairs(forgeBackpackAdminAces) do
+        if IsPlayerAceAllowed(src, ace) then return true end
+    end
+    return false
 end
 
 function forgeBackpackGetProfile(profileId)
@@ -261,10 +264,24 @@ local function registerCarryLimitHooks()
     end)
 end
 local function saveData()
-    SaveResourceFile(resourceName, DATA_FILE, json.encode({
+    return SaveResourceFile(resourceName, DATA_FILE, json.encode({
         itemModels = ItemModels,
         profiles = BackpackProfiles,
     }, { indent = true }), -1)
+end
+
+local function persistEntry(entries, key, value, previousKey)
+    local original = entries[key]
+    local previous = previousKey and entries[previousKey]
+    if previousKey then entries[previousKey] = nil end
+    entries[key] = value
+
+    local called, saved = pcall(saveData)
+    if called and (saved == true or saved == 1) then return true end
+
+    entries[key] = original
+    if previousKey then entries[previousKey] = previous end
+    return false
 end
 
 local function syncData(target)
@@ -364,12 +381,11 @@ function forgeBackpackSaveProfile(profileId, data, previousId)
         return false, "invalid_name"
     end
 
-    if previousId and previousId ~= profileId then
-        BackpackProfiles[previousId] = nil
+    local previousKey = type(previousId) == 'string' and previousId ~= profileId and previousId or nil
+    if not persistEntry(BackpackProfiles, profileId, normalizeProfile(data), previousKey) then
+        return false, 'storage'
     end
 
-    BackpackProfiles[profileId] = normalizeProfile(data)
-    saveData()
     syncData()
     return true
 end
@@ -379,8 +395,7 @@ function forgeBackpackDeleteProfile(profileId)
         return false, "not_found"
     end
 
-    BackpackProfiles[profileId] = nil
-    saveData()
+    if not persistEntry(BackpackProfiles, profileId) then return false, 'storage' end
     syncData()
     return true
 end
@@ -390,9 +405,9 @@ function forgeBackpackSaveItemModel(modelName, data)
         return false, "invalid_name"
     end
 
-    ItemModels[modelName] = normalizeItemModel(data, defaultItemModelFallback(modelName))
+    local modelData = normalizeItemModel(data, defaultItemModelFallback(modelName))
+    if not persistEntry(ItemModels, modelName, modelData) then return false, 'storage' end
     registerUsableItem(modelName)
-    saveData()
     syncData()
     return true
 end
@@ -407,9 +422,8 @@ function forgeBackpackCreateItemModel(modelName, data)
     end
 
     local modelData = normalizeItemModel(data or {}, defaultItemModelFallback(modelName))
-    ItemModels[modelName] = modelData
+    if not persistEntry(ItemModels, modelName, modelData) then return false, 'storage' end
     registerUsableItem(modelName)
-    saveData()
     syncData()
     return true, modelData
 end
@@ -425,8 +439,7 @@ function forgeBackpackDeleteItemModel(modelName)
         end
     end
 
-    ItemModels[modelName] = nil
-    saveData()
+    if not persistEntry(ItemModels, modelName) then return false, 'storage' end
     syncData()
     return true
 end
@@ -456,85 +469,111 @@ pr_lib.callback.register('forge-backpack:server:requestSync', function(src)
 end)
 
 pr_lib.callback.register('forge-backpack:server:isAdmin', function(src)
-    return isAdmin(src)
+    return forgeBackpackIsAdmin(src)
 end)
 
-pr_lib.callback.register('forge-backpack:server:getData', function(src)
-    if not isAdmin(src) then return false end
+local adminActions = {}
+
+local function registerAdminAction(operation, handler, auditLabel)
+    adminActions[operation] = { run = handler, auditLabel = auditLabel }
+    pr_lib.callback.register('forge-backpack:server:' .. operation, function(src, ...)
+        if not forgeBackpackIsAdmin(src) then return false, 'no_permission' end
+        return handler(src, ...)
+    end)
+end
+
+registerAdminAction('getData', function()
     return {
         profiles = BackpackProfiles,
         itemModels = ItemModels,
     }
 end)
 
-pr_lib.callback.register('forge-backpack:server:saveProfile', function(src, profileId, data, previousId)
-    if not isAdmin(src) then return false, "no_permission" end
+registerAdminAction('saveProfile', function(_, profileId, data, previousId)
     return forgeBackpackSaveProfile(profileId, data, previousId)
-end)
+end, 'Perfil de mochila salvo')
 
-pr_lib.callback.register('forge-backpack:server:deleteProfile', function(src, profileId)
-    if not isAdmin(src) then return false, "no_permission" end
+registerAdminAction('deleteProfile', function(_, profileId)
     return forgeBackpackDeleteProfile(profileId)
-end)
+end, 'Perfil de mochila excluído')
 
-pr_lib.callback.register('forge-backpack:server:saveItemModel', function(src, modelName, data)
-    if not isAdmin(src) then return false, "no_permission" end
+registerAdminAction('saveItemModel', function(src, modelName, data)
     local ok, err = forgeBackpackSaveItemModel(modelName, data)
     if ok then
         sendInventorySnippet(src, modelName)
     end
     return ok, err
-end)
+end, 'Modelo de mochila salvo')
 
-pr_lib.callback.register('forge-backpack:server:reloadBackpacks', function(src)
-    if not isAdmin(src) then return false, "no_permission" end
+registerAdminAction('reloadBackpacks', function()
     return forgeBackpackReload()
-end)
+end, 'Configurações de mochilas recarregadas')
 
-pr_lib.callback.register('forge-backpack:server:createProfileTemplate', function(src, itemModel)
-    if not isAdmin(src) then return false end
+registerAdminAction('createProfileTemplate', function(_, itemModel)
     if itemModel and ItemModels[itemModel] then
         return profileDefaultsForModel(itemModel)
     end
     return defaultProfileTemplate()
 end)
 
-pr_lib.callback.register('forge-backpack:server:createItemModel', function(src, modelName, data)
-    if not isAdmin(src) then return false, "no_permission" end
+registerAdminAction('createItemModel', function(src, modelName, data)
     local ok, errOrData = forgeBackpackCreateItemModel(modelName, data)
     if ok then
         sendInventorySnippet(src, modelName)
     end
     return ok, errOrData
-end)
+end, 'Modelo de mochila criado')
 
-pr_lib.callback.register('forge-backpack:server:deleteItemModel', function(src, modelName)
-    if not isAdmin(src) then return false, "no_permission" end
+registerAdminAction('deleteItemModel', function(_, modelName)
     return forgeBackpackDeleteItemModel(modelName)
+end, 'Modelo de mochila excluído')
+
+registerAdminAction('createItemModelTemplate', function()
+    return normalizeItemModel({}, defaultItemModelFallback("backpack"))
 end)
 
-pr_lib.callback.register('forge-backpack:server:createItemModelTemplate', function(src)
-    if not isAdmin(src) then return false end
-    return normalizeItemModel({}, defaultItemModelFallback("backpack"))
+pr_lib.callback.register('forge-backpack:server:bossAdmin', function(src, session, operation, ...)
+    local called, allowed = pcall(function()
+        return exports[boss]:CheckContextSession(src, resourceName, session)
+    end)
+    if not called or allowed ~= true then return false, 'no_permission' end
+
+    local action = adminActions[operation]
+    if not action then return false, 'invalid_action' end
+    local result, detail = action.run(src, ...)
+    if result and action.auditLabel then
+        local message = action.auditLabel
+        local key = ...
+        if type(key) == 'string' and #key <= 140 and utf8.len(key) then
+            message = message .. ' · ' .. key:gsub('%c', ' ')
+        end
+        local audited, recorded = pcall(function()
+            return exports[boss]:RecordContextMutation(src, resourceName, message)
+        end)
+        if not audited or not recorded then
+            print(('[forge-backpack] Não foi possível registrar no Boss (ID %d) · %s'):format(src, message))
+        end
+    end
+    return result, detail
 end)
 
 -- Compatibilidade com callbacks antigos do menu
 pr_lib.callback.register('forge-backpack:server:getBackpacks', function(src)
-    if not isAdmin(src) then return false end
+    if not forgeBackpackIsAdmin(src) then return false end
     return BackpackProfiles
 end)
 
 pr_lib.callback.register('forge-backpack:server:saveBackpack', function(src, profileId, data, previousId)
-    if not isAdmin(src) then return false, "no_permission" end
+    if not forgeBackpackIsAdmin(src) then return false, "no_permission" end
     return forgeBackpackSaveProfile(profileId, data, previousId)
 end)
 
 pr_lib.callback.register('forge-backpack:server:deleteBackpack', function(src, profileId)
-    if not isAdmin(src) then return false, "no_permission" end
+    if not forgeBackpackIsAdmin(src) then return false, "no_permission" end
     return forgeBackpackDeleteProfile(profileId)
 end)
 
 pr_lib.callback.register('forge-backpack:server:createTemplate', function(src)
-    if not isAdmin(src) then return false end
+    if not forgeBackpackIsAdmin(src) then return false end
     return defaultProfileTemplate()
 end)

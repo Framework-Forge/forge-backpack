@@ -4,7 +4,7 @@ lua54("yes")
 
 author("forge Devs - Pierre Moraes")
 description("Backpack system for FiveM")
-version("1.0.5")
+version("1.0.6")
 
 dependency("pr_bridge")
 
@@ -17,6 +17,7 @@ server_scripts({
 	"server/version.lua",
 	"server/backpacks.lua",
 	"server/server.lua",
+	"server/boss_plugin.lua",
 })
 
 client_scripts({

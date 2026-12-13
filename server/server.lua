@@ -166,8 +166,20 @@ pr_lib.callback.register('forge-backpack:server:finishOpen', function(src, slot)
     return true
 end)
 
+pr_lib.addCommand(Config.AdminCommand, {
+    help = lang("command.backpackadmin_help"),
+    canAccess = forgeBackpackIsAdmin,
+    suggestionAccess = forgeBackpackIsAdmin,
+}, function(source)
+    if source > 0 and forgeBackpackIsAdmin(source) then
+        pr_lib.triggerClientEvent('forge-backpack:client:openAdmin', source)
+    end
+end)
+
 pr_lib.addCommand(Config.TestCommand, {
     help = lang("command.testemochila_help"),
+    canAccess = forgeBackpackIsAdmin,
+    suggestionAccess = forgeBackpackIsAdmin,
     params = {
         {
             name = "item_model",
@@ -251,6 +263,27 @@ pr_lib.addCommand(Config.TestCommand, {
         }),
         type = "success"
     })
+end)
+
+local function refreshAdminSuggestions(player)
+    if not player or player <= 0 then return end
+
+    if forgeBackpackIsAdmin(player) then
+        pr_lib.addCommand.sendSuggestions(player)
+    else
+        pr_lib.triggerClientEvent('chat:removeSuggestion', player, '/' .. Config.AdminCommand)
+        pr_lib.triggerClientEvent('chat:removeSuggestion', player, '/' .. Config.TestCommand)
+    end
+end
+
+RegisterNetEvent('chat:init', function()
+    local player = tonumber(source)
+    SetTimeout(0, function() refreshAdminSuggestions(player) end)
+end)
+
+AddEventHandler('onServerResourceStart', function(name)
+    if name ~= GetCurrentResourceName() then return end
+    for _, player in ipairs(GetPlayers()) do refreshAdminSuggestions(tonumber(player)) end
 end)
 
 exports('BuildBackpackMetadata', function(profileId)
